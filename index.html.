@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>BlockTown Studio</title>
+<style>
+:root{--bg:#171522;--panel:#221f31;--line:#39344f;--text:#f3eee8;--dim:#a9a2bd;--sun:#ffb347}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--text);font:14px system-ui,Roboto,sans-serif;user-select:none}
+#app{display:flex;flex-direction:column;height:100vh;height:100dvh;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+header,.row{display:flex;gap:6px;align-items:center}
+header{justify-content:space-between;padding:8px 10px;background:var(--panel)}
+h1{font-size:16px}
+#view{flex:1;min-height:0;position:relative}
+canvas{display:block;touch-action:none}
+#hint{position:absolute;left:8px;right:8px;top:8px;text-align:center;font-size:12px;text-shadow:0 1px 3px #000;pointer-events:none}
+#panel{background:var(--panel);padding:8px;display:flex;flex-direction:column;gap:8px}
+button{flex:1;min-height:42px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);font:inherit}
+button:active{border-color:var(--sun)}
+.main{background:var(--sun);color:#2a1800;font-weight:700}
+header button{flex:none;padding:0 14px}
+#track{position:relative;height:34px}
+#time{width:100%;height:34px;accent-color:var(--sun)}
+#marks{position:absolute;left:8px;right:8px;bottom:0;height:7px;pointer-events:none}
+#marks i{position:absolute;width:7px;height:7px;margin-left:-3px;background:var(--sun);transform:rotate(45deg)}
+#clock{min-width:76px;text-align:right;color:var(--dim);font-variant-numeric:tabular-nums}
+@media (orientation:landscape) and (max-height:520px){
+#app{display:grid;grid-template:auto 1fr/1fr 320px}
+header{grid-column:1/3}
+#panel{overflow:auto}
+}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+"three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="app">
+  <header><h1>BlockTown Studio</h1><button id="add" class="main">+ Character</button></header>
+  <div id="view"><div id="hint">Loading… (internet required)</div></div>
+  <div id="panel">
+    <div class="row">
+      <button id="play" class="main">Play</button>
+      <div id="clock">0.0 / 10s</div>
+    </div>
+    <div id="track"><input id="time" type="range" min="0" max="10" step="0.1" value="0"><div id="marks"></div></div>
+    <div class="row">
+      <button id="key">Add key</button>
+      <button id="unkey">Delete key</button>
+      <button id="remove">Remove</button>
+    </div>
+    <div class="row">
+      <button id="turn">Turn</button>
+      <button id="pose">Pose: Walk</button>
+      <button id="cam">Reset view</button>
+    </div>
+  </div>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const $=id=>document.getElementById(id);
+const view=$('view'), DUR=10, POSES=['Stand','Walk','Wave','Jump'];
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.shadowMap.enabled=true;
+renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;
+view.prepend(renderer.domElement);
+
+const scene=new THREE.Scene();
+const sky=document.createElement('canvas');
+sky.width=2; sky.height=256;
+const g=sky.getContext('2d'), grad=g.createLinearGradient(0,0,0,256);
+[[0,'#24275c'],[.4,'#8a4f7d'],[.65,'#f4845f'],[1,'#ffd08a']].forEach(s=>grad.addColorStop(...s));
+g.fillStyle=grad; g.fillRect(0,0,2,256);
+scene.background=new THREE.CanvasTexture(sky);
+scene.background.colorSpace=THREE.SRGBColorSpace;
+scene.fog=new THREE.Fog('#d98a72',35,90);
+
+const camera=new THREE.PerspectiveCamera(50,1,.1,200);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true;
+controls.minDistance=5;
+controls.maxDistance=45;
+controls.maxPolarAngle=Math.PI/2-.05;
+function resetView(){camera.position.set(9,7,16);controls.target.set(0,1.5,0);controls.update();}
+resetView();
+
+scene.add(new THREE.HemisphereLight('#b9a6ff','#6b4535',1.4));
+const sun=new THREE.DirectionalLight('#ffa25c',3.2);
+sun.position.set(-20,12,8);
+sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera,{left:-22,right:22,top:22,bottom:-22,far:60});
+sun.shadow.bias=-.0005;
+sun.shadow.normalBias=.03;
+scene.add(sun);
+const disc=new THREE.Mesh(new THREE.SphereGeometry(3,24,16),new THREE.MeshBasicMaterial({color:'#ffe0a0',fog:false}));
+disc.position.set(-60,14,-50);
+scene.add(disc);
+
+const mat=(c,e)=>new THREE.MeshStandardMaterial({color:c,roughness:.8,emissive:e||'#000'});
+function mesh(geo,color,x,y,z,parent=scene,glow){
+  const m=new THREE.Mesh(geo,mat(color,glow));
+  m.position.set(x,y,z);
+  m.castShadow=m.receiveShadow=true;
+  parent.add(m);
+  return m;
+}
+const box=(w,h,d,...a)=>mesh(new THREE.BoxGeometry(w,h,d),...a);
+
+/* Town */
+const ground=box(80,1,80,'#6f8f55',0,-.5,0);
+const road=box(80,.04,6,'#3d3b45',0,.01,0);
+for(let x=-36;x<40;x+=5) box(2,.02,.18,'#f5d77a',x,.04,0);
+[-3.8,3.8].forEach(z=>box(80,.1,1.6,'#b8aaa0',0,.03,z));
+function house(x,z,color){
+  const h=new THREE.Group();
+  h.position.set(x,0,z);
+  if(z>0) h.rotation.y=Math.PI;
+  scene.add(h);
+  box(4,3,3.5,color,0,1.5,0,h);
+  const roof=mesh(new THREE.ConeGeometry(3.2,1.8,4),'#7a3b3b',0,3.9,0,h);
+  roof.rotation.y=Math.PI/4;
+  box(.9,1.7,.1,'#4a2f24',0,.85,1.78,h);
+  [-1.3,1.3].forEach(wx=>box(.8,.8,.1,'#ffd98a',wx,1.8,1.78,h,'#b86b1e'));
+}
+['#d9c3a5','#8fb5c9','#d98f7a','#a7c49a'].forEach((c,i)=>{
+  house(-13+i*8.5,-9,c);
+  if(i!==1&&i!==2) house(-13+i*8.5,11,c);
+});
+[[-17,-5.5],[-8.5,-6],[8.5,-6],[17,-5.5],[-9,7],[9,7]].forEach(([x,z])=>{
+  box(.4,1.6,.4,'#6b4a32',x,.8,z);
+  box(1.8,1.6,1.8,'#4f7d45',x,2.3,z);
+});
+[-10,0,10].forEach(x=>{
+  box(.15,3,.15,'#2b2a33',x,1.5,-3.8);
+  box(.45,.35,.45,'#ffe3a6',x,3.1,-3.8,scene,'#ffae45');
+});
+
+/* Characters */
+const chars=[];
+let selected=null, t=0, playing=false, count=0;
+const ring=new THREE.Mesh(new THREE.RingGeometry(.9,1.15,32),new THREE.MeshBasicMaterial({color:'#ffb347',side:THREE.DoubleSide}));
+ring.rotation.x=-Math.PI/2;
+scene.add(ring);
+const shirts=['#2f7de1','#d9463e','#8b4fc7','#1f9d78','#e08a1e','#d44f8e'];
+
+function makeChar(x,z){
+  const root=new THREE.Group(), body=new THREE.Group(), shirt=shirts[count%shirts.length];
+  root.add(body); scene.add(root);
+  box(1,1.1,.55,shirt,0,1.55,0,body);
+  const head=box(.7,.7,.7,'#f2c29b',0,2.47,0,body);
+  box(.76,.22,.76,'#4a2c1d',0,.4,0,head);
+  [-.16,.16].forEach(ex=>box(.09,.12,.03,'#222',ex,.04,.36,head));
+  box(.28,.06,.03,'#7a3326',0,-.17,.36,head);
+  const limb=(px,py,color)=>{
+    const p=new THREE.Group();
+    p.position.set(px,py,0); body.add(p);
+    box(.44,1,.5,color,0,-.5,0,p);
+    return p;
+  };
+  const c={root,body,keys:[],
+    armL:limb(-.73,2.05,'#f2c29b'), armR:limb(.73,2.05,'#f2c29b'),
+    legL:limb(-.25,1,'#2d3350'), legR:limb(.25,1,'#2d3350')};
+  root.traverse(o=>o.userData.char=c);
+  c.keys.push({t,x,z,r:0,p:1});
+  chars.push(c); count++;
+  return c;
+}
+
+/* Animation */
+function sample(c,time){
+  const k=c.keys;
+  let i=0;
+  while(i<k.length-1&&k[i+1].t<=time) i++;
+  const a=k[i], b=k[i+1];
+  if(!b||time<=a.t) return {...a,moving:false};
+  const f=(time-a.t)/(b.t-a.t);
+  const dx=b.x-a.x, dz=b.z-a.z, moving=Math.hypot(dx,dz)>.05;
+  const turn=Math.atan2(Math.sin(b.r-a.r),Math.cos(b.r-a.r));
+  return {x:a.x+dx*f, z:a.z+dz*f, p:a.p, moving,
+    r:moving&&a.p===1?Math.atan2(dx,dz):a.r+turn*f};
+}
+function apply(){
+  chars.forEach(c=>{
+    const s=sample(c,t), swing=Math.sin(t*8)*.7;
+    c.root.position.set(s.x,.08,s.z);
+    c.root.rotation.y=s.r;
+    c.body.position.y=s.p===3?Math.abs(Math.sin(t*5)):0;
+    const walk=s.p===1&&(s.moving||playing)?swing:0;
+    c.legL.rotation.x=walk;
+    c.legR.rotation.x=-walk;
+    c.armL.rotation.set(-walk,0,0);
+    c.armR.rotation.set(walk,0,0);
+    if(s.p===2) c.armR.rotation.z=2.6+Math.sin(t*9)*.35;
+    if(s.p===3){c.armL.rotation.z=-2.7;c.armR.rotation.z=2.7;}
+  });
+  ring.visible=!!selected;
+  if(selected) ring.position.set(selected.root.position.x,.13,selected.root.position.z);
+}
+
+/* Editing */
+function setKey(change={}){
+  if(!selected) return hint('Tap a character first');
+  setPlaying(false);
+  const s=sample(selected,t);
+  const key={t,x:s.x,z:s.z,r:s.r,p:s.p,...change};
+  const i=selected.keys.findIndex(k=>Math.abs(k.t-t)<.05);
+  if(i>=0) selected.keys[i]=key; else selected.keys.push(key);
+  selected.keys.sort((a,b)=>a.t-b.t);
+  refresh();
+  hint('Key saved at '+t.toFixed(1)+'s');
+}
+function refresh(){
+  $('time').value=t;
+  $('clock').textContent=t.toFixed(1)+' / '+DUR+'s';
+  $('marks').innerHTML=selected?selected.keys.map(k=>`<i style="left:${k.t/DUR*100}%"></i>`).join(''):'';
+  $('pose').textContent='Pose: '+(selected?POSES[sample(selected,t).p]:'none');
+}
+function hint(text){$('hint').textContent=text;}
+function setPlaying(on){playing=on;$('play').textContent=on?'Pause':'Play';}
+
+$('add').onclick=()=>{
+  if(chars.length>=8) return hint('Maximum is 8 characters');
+  const n=chars.length;
+  selected=makeChar((n%4)*2.2-3.3, n<4?1.5:-1.5);
+  refresh();
+  hint('Move the timeline, then tap the ground to walk there');
+};
+$('play').onclick=()=>setPlaying(!playing);
+$('time').oninput=e=>{setPlaying(false);t=+e.target.value;refresh();};
+$('key').onclick=()=>setKey();
+$('turn').onclick=()=>selected&&setKey({r:sample(selected,t).r+Math.PI/4});
+$('pose').onclick=()=>selected&&setKey({p:(sample(selected,t).p+1)%POSES.length});
+$('unkey').onclick=()=>{
+  if(!selected) return;
+  const i=selected.keys.findIndex(k=>Math.abs(k.t-t)<.05);
+  if(i<0) return hint('No key at this time');
+  if(selected.keys.length===1) return hint('A character needs at least one key');
+  selected.keys.splice(i,1); refresh();
+};
+$('remove').onclick=()=>{
+  if(!selected) return;
+  scene.remove(selected.root);
+  selected.root.traverse(o=>{if(o.isMesh){o.geometry.dispose();o.material.dispose();}});
+  chars.splice(chars.indexOf(selected),1);
+  selected=chars[0]||null; refresh();
+};
+$('cam').onclick=resetView;
+
+/* Tap to select or move */
+const ray=new THREE.Raycaster(), pointers=new Set();
+let start=null;
+const el=renderer.domElement;
+el.addEventListener('pointerdown',e=>{
+  pointers.add(e.pointerId);
+  start=pointers.size===1?{x:e.clientX,y:e.clientY}:null;
+});
+el.addEventListener('pointercancel',e=>{pointers.delete(e.pointerId);start=null;});
+el.addEventListener('pointerup',e=>{
+  pointers.delete(e.pointerId);
+  if(!start||Math.hypot(e.clientX-start.x,e.clientY-start.y)>8) return;
+  const b=el.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((e.clientX-b.left)/b.width*2-1,-(e.clientY-b.top)/b.height*2+1),camera);
+  const hit=ray.intersectObjects(chars.map(c=>c.root))[0];
+  if(hit){selected=hit.object.userData.char;refresh();return hint('Character selected');}
+  const floor=ray.intersectObjects([ground,road])[0];
+  if(floor&&selected) setKey({x:floor.point.x,z:floor.point.z});
+});
+
+new ResizeObserver(()=>{
+  const w=view.clientWidth, h=view.clientHeight;
+  renderer.setSize(w,h);
+  camera.aspect=w/h;
+  camera.updateProjectionMatrix();
+}).observe(view);
+
+selected=makeChar(-3,1.5);
+refresh();
+hint('Drag to rotate, pinch to zoom, tap to select');
+
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const dt=Math.min(clock.getDelta(),.1);
+  if(playing){t=(t+dt)%DUR;refresh();}
+  apply();
+  controls.update();
+  renderer.render(scene,camera);
+});
+</script>
+</body>
+</html>
